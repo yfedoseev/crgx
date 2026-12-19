@@ -578,6 +578,58 @@ fn cached_binary_runs_without_network() {
     assert_eq!(mock.requests().len(), before);
 }
 
+/// `--bin` on a multi-binary crate whose version is already cached for
+/// another of its binaries downloads the requested one instead of failing.
+#[test]
+fn bin_flag_fetches_other_binary_of_cached_version() {
+    let mock = MockServer::start();
+    publish_crate(&mock, "tool", "1.0.0", Some(GH_REPO), "");
+    publish_release(
+        &mock,
+        "tool",
+        "v1.0.0",
+        &[(
+            &format!("tool-1.0.0-{}.tar.gz", host_target()),
+            multi_tool_archive(&["tool", "tool-helper"]),
+        )],
+    );
+    let cache = tempfile::tempdir().unwrap();
+    crgx(&mock, cache.path())
+        .args(["tool@1.0.0", "--version"])
+        .assert()
+        .success();
+
+    crgx(&mock, cache.path())
+        .args(["--bin", "tool-helper", "tool@1.0.0", "--version"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(VERSION_LINE));
+
+    // Both binaries now run from the cache, and a run without --bin
+    // still picks the binary that was cached first.
+    let before = mock.requests().len();
+    crgx(&mock, cache.path())
+        .args([
+            "--offline",
+            "--bin",
+            "tool-helper",
+            "tool@1.0.0",
+            "--version",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(VERSION_LINE));
+    crgx(&mock, cache.path())
+        .args(["--offline", "tool@1.0.0", "--version"])
+        .assert()
+        .success();
+    assert_eq!(mock.requests().len(), before);
+    assert_eq!(
+        cache_metadata(cache.path(), "tool", "1.0.0")["bin_name"],
+        "tool"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Against the real internet (run with `cargo test -- --ignored`)
 // ---------------------------------------------------------------------------

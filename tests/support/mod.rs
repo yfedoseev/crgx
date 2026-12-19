@@ -122,6 +122,17 @@ pub fn tool_archive_at(path: &str) -> Vec<u8> {
     tar_gz(&[(&format!("{path}{EXE}"), &exe, 0o755)])
 }
 
+/// A release archive holding several binaries, each the crgx binary itself.
+pub fn multi_tool_archive(bins: &[&str]) -> Vec<u8> {
+    let exe = std::fs::read(assert_cmd::cargo::cargo_bin!("crgx")).unwrap();
+    let paths: Vec<String> = bins.iter().map(|b| format!("{b}{EXE}")).collect();
+    let entries: Vec<(&str, &[u8], u32)> = paths
+        .iter()
+        .map(|p| (p.as_str(), exe.as_slice(), 0o755))
+        .collect();
+    tar_gz(&entries)
+}
+
 /// Like [`tool_archive`], compressed as `.tar.xz`.
 pub fn tool_archive_xz(bin: &str) -> Vec<u8> {
     use std::io::Write;
