@@ -92,9 +92,9 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
     let resolved_version = match &args.spec.version {
         config::VersionReq::Exact(v) => {
             // Exact version — check cache, use if present
-            if let Some(entry) = cache.lookup(&cache_name, &v.to_string())? {
-                let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                let bin_path = cache.bin_path(&cache_name, &v.to_string(), bin_name);
+            if let Some(entry) = cache.lookup(&cache_name, &v.to_string())?
+                && let Some(bin_path) = cached_bin(&cache, &cache_name, &entry, args.bin.as_deref())
+            {
                 return exec::exec(&bin_path, &args.tool_args);
             }
             if args.offline {
@@ -106,9 +106,10 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
             // Always check registry for latest
             if args.offline {
                 // With --offline, just use whatever is cached
-                if let Some(entry) = cache.find_latest_cached(&cache_name)? {
-                    let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                    let bin_path = cache.bin_path(&cache_name, &entry.version, bin_name);
+                if let Some(entry) = cache.find_latest_cached(&cache_name)?
+                    && let Some(bin_path) =
+                        cached_bin(&cache, &cache_name, &entry, args.bin.as_deref())
+                {
                     return exec::exec(&bin_path, &args.tool_args);
                 }
                 return Err(error::CrgxError::NotCached(args.spec.to_string()));
@@ -121,14 +122,15 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
                 Ok(info) => info,
                 Err(e) if http::is_network_error(&e) => {
                     // Network failure — fall back to cached version if available
-                    if let Some(entry) = cache.find_latest_cached(&cache_name)? {
+                    if let Some(entry) = cache.find_latest_cached(&cache_name)?
+                        && let Some(bin_path) =
+                            cached_bin(&cache, &cache_name, &entry, args.bin.as_deref())
+                    {
                         verbose!(
                             "crgx: network unavailable, using cached {} v{}",
                             args.spec.name,
                             entry.version
                         );
-                        let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                        let bin_path = cache.bin_path(&cache_name, &entry.version, bin_name);
                         return exec::exec(&bin_path, &args.tool_args);
                     }
                     return Err(e);
@@ -137,32 +139,30 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
             };
             let version = registry::resolve_version(&info, &args.spec.version)?;
             // Check if we already have this version cached
-            if let Some(entry) = cache.lookup(&cache_name, &version.to_string())? {
+            if let Some(entry) = cache.lookup(&cache_name, &version.to_string())?
+                && let Some(bin_path) = cached_bin(&cache, &cache_name, &entry, args.bin.as_deref())
+            {
                 cache.touch_checked(&cache_name, &version.to_string())?;
-                let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                let bin_path = cache.bin_path(&cache_name, &version.to_string(), bin_name);
                 return exec::exec(&bin_path, &args.tool_args);
             }
             version
         }
         config::VersionReq::Unspecified => {
             // Use cached if fresh, otherwise check registry
-            let stale_entry = if let Some(entry) = cache.find_latest_cached(&cache_name)? {
+            let stale_entry = if let Some(entry) = cache.find_latest_cached(&cache_name)?
+                && let Some(bin_path) = cached_bin(&cache, &cache_name, &entry, args.bin.as_deref())
+            {
                 if !cache.is_stale(&cache_name, &entry.version)? {
-                    let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                    let bin_path = cache.bin_path(&cache_name, &entry.version, bin_name);
                     return exec::exec(&bin_path, &args.tool_args);
                 }
                 // Stale — check for updates
                 verbose!("crgx: checking for updates to {}...", args.spec.name);
-                Some(entry)
+                Some((entry, bin_path))
             } else {
                 None
             };
             if args.offline {
-                if let Some(entry) = stale_entry {
-                    let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                    let bin_path = cache.bin_path(&cache_name, &entry.version, bin_name);
+                if let Some((_, bin_path)) = stale_entry {
                     return exec::exec(&bin_path, &args.tool_args);
                 }
                 return Err(error::CrgxError::NotCached(args.spec.to_string()));
@@ -171,15 +171,13 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
                 Ok(info) => info,
                 Err(e) if http::is_network_error(&e) => {
                     // Network failure — fall back to stale cached version if available
-                    if let Some(entry) = stale_entry {
+                    if let Some((entry, bin_path)) = stale_entry {
                         verbose!(
                             "crgx: network unavailable, using cached {} v{}",
                             args.spec.name,
                             entry.version
                         );
                         cache.touch_checked(&cache_name, &entry.version)?;
-                        let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                        let bin_path = cache.bin_path(&cache_name, &entry.version, bin_name);
                         return exec::exec(&bin_path, &args.tool_args);
                     }
                     return Err(e);
@@ -188,10 +186,10 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
             };
             let version = registry::resolve_version(&info, &args.spec.version)?;
             // Check if we already have this version cached
-            if let Some(entry) = cache.lookup(&cache_name, &version.to_string())? {
+            if let Some(entry) = cache.lookup(&cache_name, &version.to_string())?
+                && let Some(bin_path) = cached_bin(&cache, &cache_name, &entry, args.bin.as_deref())
+            {
                 cache.touch_checked(&cache_name, &version.to_string())?;
-                let bin_name = args.bin.as_deref().unwrap_or(&entry.bin_name);
-                let bin_path = cache.bin_path(&cache_name, &version.to_string(), bin_name);
                 return exec::exec(&bin_path, &args.tool_args);
             }
             version
@@ -258,6 +256,20 @@ fn run_crate(args: cli::RunArgs) -> Result<i32, error::CrgxError> {
     // Execute
     let bin_path = cache.bin_path(&cache_name, &resolved_version.to_string(), &bin_name);
     exec::exec(&bin_path, &args.tool_args)
+}
+
+/// Path of the binary to run from a cached entry: the `--bin` one if given,
+/// else the one recorded in its metadata. `None` if that binary isn't in the
+/// cache, e.g. `--bin` names another binary of a multi-binary crate.
+fn cached_bin(
+    cache: &cache::Cache,
+    cache_name: &str,
+    entry: &cache::CacheMetadata,
+    bin_override: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let bin_name = bin_override.unwrap_or(&entry.bin_name);
+    let bin_path = cache.bin_path(cache_name, &entry.version, bin_name);
+    bin_path.exists().then_some(bin_path)
 }
 
 fn resolve_bin_name(

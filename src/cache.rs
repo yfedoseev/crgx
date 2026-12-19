@@ -173,6 +173,20 @@ impl Cache {
             fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755))?;
         }
 
+        // Another binary of this version may already be cached (`--bin` on a
+        // multi-binary crate): keep the one the metadata names, which is what
+        // a run without `--bin` executes.
+        let bin_name = match self.lookup(crate_name, version) {
+            Ok(Some(existing))
+                if self
+                    .bin_path(crate_name, version, &existing.bin_name)
+                    .exists() =>
+            {
+                existing.bin_name
+            }
+            _ => bin_name.to_string(),
+        };
+
         // Write metadata
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -181,7 +195,7 @@ impl Cache {
         let meta = CacheMetadata {
             crate_name: crate_name.to_string(),
             version: version.to_string(),
-            bin_name: bin_name.to_string(),
+            bin_name,
             source: source.to_string(),
             installed_at: now,
             last_checked: now,
@@ -304,6 +318,30 @@ mod tests {
         let bin_path = cache.bin_path("mycrate", "1.0.0", "mybin");
         assert!(bin_path.exists());
         assert_eq!(fs::read(&bin_path).unwrap(), b"fake-binary");
+    }
+
+    #[test]
+    fn cache_store_second_binary_keeps_metadata_bin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Cache {
+            root: tmp.path().to_path_buf(),
+        };
+        fs::create_dir_all(cache.root.join("bin")).unwrap();
+
+        let target = "x86_64-unknown-linux-gnu";
+        cache
+            .store("mycrate", "1.0.0", "main", b"main", "test", target)
+            .unwrap();
+        cache
+            .store("mycrate", "1.0.0", "helper", b"helper", "test", target)
+            .unwrap();
+
+        let meta = cache.lookup("mycrate", "1.0.0").unwrap().unwrap();
+        assert_eq!(meta.bin_name, "main");
+        let main = cache.bin_path("mycrate", "1.0.0", "main");
+        let helper = cache.bin_path("mycrate", "1.0.0", "helper");
+        assert_eq!(fs::read(main).unwrap(), b"main");
+        assert_eq!(fs::read(helper).unwrap(), b"helper");
     }
 
     #[test]
